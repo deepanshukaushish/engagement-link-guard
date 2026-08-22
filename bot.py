@@ -2,269 +2,174 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 
-from telegram import ChatPermissions, Update
-from telegram.ext import Application, ContextTypes, MessageHandler, filters
-
-
-# ==============================
-# SETTINGS
-# ==============================
-
-BOT_TOKEN = os.environ["BOT_TOKEN"]
-MUTE_MINUTES = 10
-
-
-# ==============================
-# X / TWITTER LINK DETECTION
-# ==============================
-
-X_LINK_REGEX = re.compile(
-    r"https?://(?:www\.)?(?:x\.com|twitter\.com)/[^\s]+",
-    re.IGNORECASE
+from telegram import Update, ChatPermissions
+from telegram.ext import (
+    Application,
+    MessageHandler,
+    ContextTypes,
+    filters,
 )
 
+BOT_TOKEN = os.environ["BOT_TOKEN"]
 
-def is_valid_x_status(url: str) -> bool:
-    """
-    Accept only:
+# How long the user is muted
+MUTE_MINUTES = 10
 
-    https://x.com/username/status/123456
-    https://twitter.com/username/status/123456
+# Detect ANY X/Twitter link
+X_LINK_REGEX = re.compile(
+    r"https?://(?:www\.)?(?:x\.com|twitter\.com)/[^\s]+",
+    re.IGNORECASE,
+)
 
-    Reject:
-
-    https://x.com/i/status/123456
-    https://x.com/username?s=09
-    https://x.com/username
-    https://x.com/search?q=test
-    """
-
-    # Remove punctuation that may be attached to the URL
-    url = url.rstrip(".,!?;:)]}>\"'")
-
-    pattern = re.compile(
-        r"^https?://(?:www\.)?(?:x\.com|twitter\.com)/"
-        r"[A-Za-z0-9_]+/status/\d+/?$",
-        re.IGNORECASE
-    )
-
-    return bool(pattern.fullmatch(url))
-
-
-# ==============================
-# MESSAGE HANDLER
-# ==============================
 
 async def check_link(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
 ):
-
     message = update.effective_message
     user = update.effective_user
     chat = update.effective_chat
 
-    # Safety checks
     if not message or not user or not chat:
         return
 
-    # Only work in groups
-    if chat.type not in ("group", "supergroup"):
+    # Only work in groups/supergroups
+    if chat.type not in ["group", "supergroup"]:
         return
 
-    # ==============================
-    # IGNORE ADMINS / OWNER
-    # ==============================
+    # Ignore admins and group owner
+    try:
+        member = await chat.get_member(user.id)
 
-    member = await chat.get_member(user.id)
+        if member.status in ["administrator", "creator"]:
+            return
 
-    if member.status in ("administrator", "creator"):
+    except Exception as e:
+        print(f"Member check error: {e}")
         return
 
-    # ==============================
-    # GET MESSAGE TEXT
-    # ==============================
-
+    # Get message text/caption
     text = message.text or message.caption or ""
 
-    if not text:
+    # Look for X/Twitter links
+    if not X_LINK_REGEX.search(text):
         return
 
-    # ==============================
-    # FIND X LINKS
-    # ==============================
+    username = user.username
 
-    links = X_LINK_REGEX.findall(text)
+    if username:
+        display_name = f"@{username}"
+    else:
+        display_name = user.full_name
 
-    if not links:
-        return
+    # Remember the topic this message came from
+    thread_id = message.message_thread_id
 
-    # ==============================
-    # CHECK LINKS
-    # ==============================
-
-    invalid_links = [
-        link
-        for link in links
-        if not is_valid_x_status(link)
-    ]
-
-    # Everything is valid
-    if not invalid_links:
-        return
-
-    # ==============================
-    # DELETE MESSAGE
-    # ==============================
+    # --------------------------------
+    # 1. DELETE THE LINK MESSAGE
+    # --------------------------------
 
     try:
-
         await message.delete()
-
-        print(
-            f"Deleted invalid X link from "
-            f"{user.username or user.id}"
-        )
+        print(f"Deleted X/Twitter link from {display_name}")
 
     except Exception as e:
+        print(f"Delete error: {e}")
 
-        print(
-            f"DELETE ERROR: {type(e).__name__}: {e}"
-        )
+    # --------------------------------
+    # 2. MUTE THE USER
+    # --------------------------------
 
-        return
-
-    # ==============================
-    # MUTE USER
-    # ==============================
-
-    until_date = (
-        datetime.now(timezone.utc)
-        + timedelta(minutes=MUTE_MINUTES)
+    until_date = datetime.now(timezone.utc) + timedelta(
+        minutes=MUTE_MINUTES
     )
 
-    try:
+    muted = False
 
+    try:
         await context.bot.restrict_chat_member(
-
             chat_id=chat.id,
-
             user_id=user.id,
-
             permissions=ChatPermissions(
-                can_send_messages=False
+                can_send_messages=False,
+                can_send_audios=False,
+                can_send_documents=False,
+                can_send_photos=False,
+                can_send_videos=False,
+                can_send_video_notes=False,
+                can_send_voice_notes=False,
+                can_send_polls=False,
+                can_send_other_messages=False,
+                can_add_web_page_previews=False,
             ),
-
-            until_date=until_date
+            until_date=until_date,
         )
 
+        muted = True
+
         print(
-            f"SUCCESS: Muted "
-            f"{user.username or user.id} "
-            f"for {MUTE_MINUTES} minutes"
+            f"Muted {display_name} for "
+            f"{MUTE_MINUTES} minutes"
         )
 
     except Exception as e:
+        print(f"Mute error: {e}")
 
-        print(
-            f"MUTE ERROR: {type(e).__name__}: {e}"
+    # --------------------------------
+    # 3. SEND REPORT/WARNING
+    # --------------------------------
+
+    if muted:
+        warning = (
+            f"🚨 <b>Engagement Link Guard</b>\n\n"
+            f"{display_name}, your message was removed "
+            f"because X/Twitter links are not allowed "
+            f"in this group.\n\n"
+            f"🔇 <b>Action:</b> Muted for "
+            f"{MUTE_MINUTES} minutes.\n\n"
+            f"⚠️ Please follow the engagement rules."
         )
-
-        return
-
-    # ==============================
-    # WARNING MESSAGE
-    # SAME TOPIC / SESSION
-    # ==============================
-
-    name = user.first_name or "User"
+    else:
+        warning = (
+            f"🚨 <b>Engagement Link Guard</b>\n\n"
+            f"{display_name}, your X/Twitter link "
+            f"was removed because external X/Twitter "
+            f"links are not allowed in this group.\n\n"
+            f"⚠️ The bot could not mute the user. "
+            f"Please contact an admin."
+        )
 
     try:
-
-        # Get the topic where the violation happened
-        thread_id = message.message_thread_id
-
-        warning_text = (
-            "⚠️ <b>Invalid X Link</b>\n\n"
-
-            f"👤 <b>{name}</b> has been muted "
-            f"for <b>{MUTE_MINUTES} minutes</b>.\n\n"
-
-            "❌ Only direct X post links are allowed.\n\n"
-
-            "✅ <b>Correct format:</b>\n"
-            "<code>https://x.com/username/status/123456</code>"
+        await context.bot.send_message(
+            chat_id=chat.id,
+            text=warning,
+            parse_mode="HTML",
+            message_thread_id=thread_id,
         )
 
-        # Send warning inside the same topic
-        if thread_id:
-
-            await context.bot.send_message(
-
-                chat_id=chat.id,
-
-                message_thread_id=thread_id,
-
-                text=warning_text,
-
-                parse_mode="HTML"
-            )
-
-        else:
-
-            # Normal group message (no topic)
-            await context.bot.send_message(
-
-                chat_id=chat.id,
-
-                text=warning_text,
-
-                parse_mode="HTML"
-            )
-
-        print(
-            f"Warning message sent for {user.id}"
-        )
+        print("Warning message sent.")
 
     except Exception as e:
+        print(f"Warning message error: {e}")
 
-        print(
-            f"WARNING MESSAGE ERROR: "
-            f"{type(e).__name__}: {e}"
-        )
-
-
-# ==============================
-# START BOT
-# ==============================
 
 def main():
+    app = Application.builder().token(BOT_TOKEN).build()
 
-    app = (
-        Application
-        .builder()
-        .token(BOT_TOKEN)
-        .build()
-    )
-
-    # Listen for normal messages and captions
+    # Watch normal text messages and captions
     app.add_handler(
         MessageHandler(
             filters.TEXT | filters.CAPTION,
-            check_link
+            check_link,
         )
     )
 
-    print(
-        "Engagement Link Guard is running..."
+    print("Engagement Link Guard is running...")
+
+    app.run_polling(
+        allowed_updates=Update.ALL_TYPES
     )
 
-    app.run_polling()
-
-
-# ==============================
-# RUN
-# ==============================
 
 if __name__ == "__main__":
     main()
