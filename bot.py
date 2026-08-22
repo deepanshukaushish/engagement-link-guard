@@ -5,12 +5,10 @@ from datetime import datetime, timedelta, timezone
 from telegram import Update, ChatPermissions
 from telegram.ext import Application, MessageHandler, ContextTypes, filters
 
-
 BOT_TOKEN = os.environ["BOT_TOKEN"]
+
 MUTE_MINUTES = 10
 
-
-# Detect X / Twitter links
 X_LINK_REGEX = re.compile(
     r"https?://(?:www\.)?(?:x\.com|twitter\.com)/[^\s]+",
     re.IGNORECASE
@@ -18,24 +16,10 @@ X_LINK_REGEX = re.compile(
 
 
 def is_valid_x_status(url: str) -> bool:
-    """
-    Valid:
-    https://x.com/username/status/123456
-    https://twitter.com/username/status/123456
-
-    Invalid:
-    https://x.com/i/status/123456
-    https://x.com/username?s=09
-    https://x.com/username
-    https://x.com/home
-    https://x.com/search?q=test
-    """
-
     url = url.rstrip(".,!?;:)]}>\"'")
 
     pattern = re.compile(
         r"^https?://(?:www\.)?(?:x\.com|twitter\.com)/"
-        r"(?!i/status/)"
         r"[A-Za-z0-9_]+/status/\d+/?$",
         re.IGNORECASE
     )
@@ -54,11 +38,10 @@ async def check_link(
     if not message or not user or not chat:
         return
 
-    # Only work inside groups
     if chat.type not in ["group", "supergroup"]:
         return
 
-    # Ignore admins and group owners
+    # Don't punish admins/owner
     member = await chat.get_member(user.id)
 
     if member.status in ["administrator", "creator"]:
@@ -66,26 +49,23 @@ async def check_link(
 
     text = message.text or message.caption or ""
 
-    # Find X/Twitter links
     links = X_LINK_REGEX.findall(text)
 
-    # No X link = ignore
     if not links:
         return
 
-    # Check every X link
     invalid_links = [
         link for link in links
         if not is_valid_x_status(link)
     ]
 
-    # Everything is valid
     if not invalid_links:
         return
 
-    # Delete the message
+    # Delete invalid message
     try:
         await message.delete()
+        print(f"Deleted invalid link from {user.id}")
     except Exception as e:
         print(f"Delete error: {e}")
 
@@ -99,18 +79,30 @@ async def check_link(
             chat_id=chat.id,
             user_id=user.id,
             permissions=ChatPermissions(
-                can_send_messages=False
+                can_send_messages=False,
+                can_send_audios=False,
+                can_send_documents=False,
+                can_send_photos=False,
+                can_send_videos=False,
+                can_send_video_notes=False,
+                can_send_voice_notes=False,
+                can_send_polls=False,
+                can_send_other_messages=False,
+                can_add_web_page_previews=False,
+                can_change_info=False,
+                can_invite_users=False,
+                can_pin_messages=False
             ),
             until_date=until_date
         )
 
         print(
-            f"Muted {user.username or user.id} "
+            f"SUCCESS: Muted {user.username or user.id} "
             f"for {MUTE_MINUTES} minutes"
         )
 
     except Exception as e:
-        print(f"Mute error: {e}")
+        print(f"MUTE ERROR: {type(e).__name__}: {e}")
 
 
 def main():
