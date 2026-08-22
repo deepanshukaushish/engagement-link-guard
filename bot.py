@@ -12,10 +12,16 @@ from telegram.ext import (
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 
-# How long the user is muted
+# =========================
+# SETTINGS
+# =========================
+
 MUTE_MINUTES = 10
 
-# Detect ANY X/Twitter link
+# Your "Report" forum topic
+REPORT_TOPIC_ID = 8
+
+# Detect X / Twitter links
 X_LINK_REGEX = re.compile(
     r"https?://(?:www\.)?(?:x\.com|twitter\.com)/[^\s]+",
     re.IGNORECASE,
@@ -37,7 +43,7 @@ async def check_link(
     if chat.type not in ["group", "supergroup"]:
         return
 
-    # Ignore admins and group owner
+    # Ignore admins and owner
     try:
         member = await chat.get_member(user.id)
 
@@ -51,37 +57,48 @@ async def check_link(
     # Get message text/caption
     text = message.text or message.caption or ""
 
-    # Look for X/Twitter links
-    if not X_LINK_REGEX.search(text):
+    # Check for X/Twitter link
+    match = X_LINK_REGEX.search(text)
+
+    if not match:
         return
 
-    username = user.username
-
-    if username:
-        display_name = f"@{username}"
+    # User display name
+    if user.username:
+        display_name = f"@{user.username}"
     else:
         display_name = user.full_name
 
-    # Remember the topic this message came from
-    thread_id = message.message_thread_id
+    # Save the original link
+    detected_link = match.group(0)
 
-    # --------------------------------
-    # 1. DELETE THE LINK MESSAGE
-    # --------------------------------
+    # Save the topic where violation happened
+    original_topic_id = message.message_thread_id
+
+    # =========================
+    # 1. DELETE MESSAGE
+    # =========================
+
+    deleted = False
 
     try:
         await message.delete()
-        print(f"Deleted X/Twitter link from {display_name}")
+        deleted = True
+
+        print(
+            f"Deleted X/Twitter link from {display_name}"
+        )
 
     except Exception as e:
         print(f"Delete error: {e}")
 
-    # --------------------------------
-    # 2. MUTE THE USER
-    # --------------------------------
+    # =========================
+    # 2. MUTE USER
+    # =========================
 
-    until_date = datetime.now(timezone.utc) + timedelta(
-        minutes=MUTE_MINUTES
+    until_date = (
+        datetime.now(timezone.utc)
+        + timedelta(minutes=MUTE_MINUTES)
     )
 
     muted = False
@@ -108,55 +125,71 @@ async def check_link(
         muted = True
 
         print(
-            f"Muted {display_name} for "
-            f"{MUTE_MINUTES} minutes"
+            f"Muted {display_name} "
+            f"for {MUTE_MINUTES} minutes"
         )
 
     except Exception as e:
         print(f"Mute error: {e}")
 
-    # --------------------------------
-    # 3. SEND REPORT/WARNING
-    # --------------------------------
+    # =========================
+    # 3. REPORT MESSAGE
+    # =========================
 
     if muted:
-        warning = (
-            f"🚨 <b>Engagement Link Guard</b>\n\n"
-            f"{display_name}, your message was removed "
-            f"because X/Twitter links are not allowed "
-            f"in this group.\n\n"
-            f"🔇 <b>Action:</b> Muted for "
-            f"{MUTE_MINUTES} minutes.\n\n"
-            f"⚠️ Please follow the engagement rules."
+        action_text = (
+            f"🔇 <b>Muted for {MUTE_MINUTES} minutes</b>"
         )
     else:
-        warning = (
-            f"🚨 <b>Engagement Link Guard</b>\n\n"
-            f"{display_name}, your X/Twitter link "
-            f"was removed because external X/Twitter "
-            f"links are not allowed in this group.\n\n"
-            f"⚠️ The bot could not mute the user. "
-            f"Please contact an admin."
+        action_text = (
+            "⚠️ <b>Mute failed — admin action required</b>"
         )
+
+    warning = (
+        "🚨 <b>Engagement Link Guard</b>\n\n"
+        f"👤 <b>User:</b> {display_name}\n"
+        f"🔗 <b>Violation:</b> X/Twitter link\n"
+        f"{action_text}\n\n"
+        "🗑️ <b>Message:</b> Removed\n"
+        "⚠️ <b>Reason:</b> X/Twitter links are not "
+        "allowed in this group.\n\n"
+        f"🔗 <b>Link:</b> {detected_link}\n\n"
+        "Please follow the engagement rules."
+    )
+
+    # =========================
+    # 4. SEND TO REPORT TOPIC
+    # =========================
 
     try:
         await context.bot.send_message(
             chat_id=chat.id,
             text=warning,
             parse_mode="HTML",
-            message_thread_id=thread_id,
+            message_thread_id=REPORT_TOPIC_ID,
+            disable_web_page_preview=True,
         )
 
-        print("Warning message sent.")
+        print(
+            f"Report sent to Report topic "
+            f"(topic ID {REPORT_TOPIC_ID})"
+        )
 
     except Exception as e:
-        print(f"Warning message error: {e}")
+        print(f"Report message error: {e}")
+
+        # If the report topic ID is wrong,
+        # this will appear in GitHub Actions logs.
+        print(
+            "Check REPORT_TOPIC_ID. "
+            f"Currently set to {REPORT_TOPIC_ID}"
+        )
 
 
 def main():
     app = Application.builder().token(BOT_TOKEN).build()
 
-    # Watch normal text messages and captions
+    # Monitor text messages and captions
     app.add_handler(
         MessageHandler(
             filters.TEXT | filters.CAPTION,
@@ -164,7 +197,11 @@ def main():
         )
     )
 
+    print("===================================")
     print("Engagement Link Guard is running...")
+    print(f"Report topic ID: {REPORT_TOPIC_ID}")
+    print(f"Mute duration: {MUTE_MINUTES} minutes")
+    print("===================================")
 
     app.run_polling(
         allowed_updates=Update.ALL_TYPES
